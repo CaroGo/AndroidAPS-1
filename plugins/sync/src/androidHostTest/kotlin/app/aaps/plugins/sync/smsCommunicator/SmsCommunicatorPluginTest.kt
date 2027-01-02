@@ -51,6 +51,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.joda.time.DateTime
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers.anyBoolean
@@ -66,6 +67,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import java.util.Locale
 
 @Suppress("SpellCheckingInspection")
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -94,6 +96,7 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
 
     private val repository = SmsCommunicatorRepository()
     private lateinit var smsCommunicatorPlugin: SmsCommunicatorPlugin
+    private val phoneLocale = Locale.getDefault()
     private val modeClosed = "Closed Loop"
     private val modeOpen = "Open Loop"
     private val modeLgs = "Low Glucose Suspend"
@@ -104,6 +107,10 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
 
     /** The only action of the last batch. */
     private fun lastAction(): BatchAction = batches.last().single()
+
+    @AfterEach fun restoreTheLocale() {
+        Locale.setDefault(phoneLocale)
+    }
 
     @BeforeEach fun prepareTests() {
         // A command reply quotes the enact result, which resolves its own comment. The base builds that
@@ -633,6 +640,26 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(smsCommunicatorPlugin.messages[1].text).doesNotContain("121.8")
     }
 
+    /** In Turkish the capital of "i" is a letter with a dot, so "profile" and "disable" did not match their commands. */
+    @Test fun commandsInSmallLettersAreKnownOnAPhoneInTurkish() = runTest {
+        Locale.setDefault(Locale.forLanguageTag("tr"))
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+        whenever(profileRepository.profile).thenReturn(MutableStateFlow(getValidProfileStore()))
+        whenever(profileFunction.getProfileName()).thenReturn(TESTPROFILENAME)
+        whenever(loop.allowedNextModes()).thenReturn(listOf(RM.Mode.DISABLED_LOOP))
+
+        listOf(
+            "profile status" to TESTPROFILENAME,
+            "profile list" to "1. $TESTPROFILENAME",
+            "loop disable" to "To disable loop reply with code "
+        ).forEach { (command, reply) ->
+            smsCommunicatorPlugin.messages = ArrayList()
+            smsCommunicatorPlugin.processSms(Sms("1234", command))
+            assertThat(smsCommunicatorPlugin.messages.map { it.text }).hasSize(2)
+            assertThat(smsCommunicatorPlugin.messages[1].text).startsWith(reply)
+        }
+    }
+
     @Test fun processProfileTest() = runTest {
 
         //PROFILE
@@ -887,6 +914,21 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(lastAction()).isEqualTo(BatchAction.TempBasal(rate = 1.0, isPercent = false, durationMinutes = 30))
     }
 
+    /** STOP is the second word for CANCEL. A test of its own, so that the action cannot come from a CANCEL before it. */
+    @Test fun basalStopCancelsTheTempBasal() = runTest {
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+
+        smsCommunicatorPlugin.messages = ArrayList()
+        smsCommunicatorPlugin.processSms(Sms("1234", "BASAL STOP"))
+        assertThat(smsCommunicatorPlugin.messages[1].text).contains("To stop temp basal reply with code")
+        assertThat(batches).isEmpty()
+
+        val passCode: String = smsCommunicatorPlugin.messageToConfirm?.confirmCode!!
+        smsCommunicatorPlugin.processSms(Sms("1234", passCode))
+        assertThat(smsCommunicatorPlugin.messages[3].text).contains("Temp basal canceled")
+        assertThat(lastAction()).isEqualTo(BatchAction.CancelTempBasal)
+    }
+
     /** The duration step is the one in the description of the pump, not the one of its pump type. */
     @Test fun basalDurationMustBeAMultipleOfTheStepInTheDescription() = runTest {
         whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
@@ -980,6 +1022,21 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(smsCommunicatorPlugin.messages[2].text).isEqualTo(passCode)
         assertThat(smsCommunicatorPlugin.messages[3].text).isEqualTo("Extended bolus 1.00U for 20 min started successfully\nVirtual Pump")
         assertThat(lastAction()).isEqualTo(BatchAction.ExtendedBolus(insulin = 1.0, durationMinutes = 20))
+    }
+
+    /** STOP is the second word for CANCEL. A test of its own, so that the action cannot come from a CANCEL before it. */
+    @Test fun extendedStopCancelsTheExtendedBolus() = runTest {
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+
+        smsCommunicatorPlugin.messages = ArrayList()
+        smsCommunicatorPlugin.processSms(Sms("1234", "EXTENDED STOP"))
+        assertThat(smsCommunicatorPlugin.messages[1].text).contains("To stop extended bolus reply with code")
+        assertThat(batches).isEmpty()
+
+        val passCode: String = smsCommunicatorPlugin.messageToConfirm?.confirmCode!!
+        smsCommunicatorPlugin.processSms(Sms("1234", passCode))
+        assertThat(smsCommunicatorPlugin.messages[3].text).contains("Extended bolus canceled")
+        assertThat(lastAction()).isEqualTo(BatchAction.CancelExtendedBolus)
     }
 
     @Test fun processBolusTest() = runTest {
