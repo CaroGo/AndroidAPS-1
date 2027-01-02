@@ -35,10 +35,10 @@ jobs:
             rm -rf /tmp/scenarios
 
       # EIGHT emulators. The app suite splits three ways (@ShardA / @ShardB / the rest) on the first three. The pump
-      # emulator scenarios (@ShardD) are a work list (.circleci/scenario-worker.sh): emulators 4-8 take items from
-      # the start, and the first three join when their own shard is done. The scenarios mostly wait for driver
-      # timeouts, so more emulators make them shorter. See app/src/androidTest/.../testcategories/ShardA.kt and
-      # ShardD.kt.
+      # emulator scenarios (@ShardD) are a work list (.circleci/scenario-worker.sh): emulators 4-6 take items from
+      # the start, emulators 7 and 8 start when shard A is done (.circleci/late-scenario-emulator.sh), and the first
+      # three join when their own shard is done. The scenarios mostly wait for driver timeouts, so more emulators
+      # make them shorter. See app/src/androidTest/.../testcategories/ShardA.kt and ShardD.kt.
       - run:
           name: Create eight AVDs
           command: |
@@ -70,14 +70,15 @@ jobs:
       #
       # emu6 and emu7 (2027-01-02) run only scenarios too and take 3-5 and 0-2, the last cores that only Gradle used. With
       # six emulators the load was 3 to 8 after the first 10 minutes, and 19 GB of memory was free at the worst
-      # moment (CircleCI 43622). One emulator needs about 3 GB.
+      # moment (CircleCI 43622). One emulator needs about 3 GB. They do not start here but when shard A is done, see
+      # .circleci/late-scenario-emulator.sh.
       - run:
-          name: Launch eight emulators
+          name: Launch six emulators
           command: |
             export ANDROID_SDK_ROOT=/usr/lib/android-sdk
             export ANDROID_HOME=/usr/lib/android-sdk
             NCORES=$(nproc 2>/dev/null || echo 0)
-            E0=""; E1=""; E2=""; E3=""; E4=""; E5=""; E6=""; E7=""
+            E0=""; E1=""; E2=""; E3=""; E4=""; E5=""
             if command -v taskset > /dev/null && [ "$NCORES" -gt 15 ]; then
               E0="taskset -c $((NCORES-9))-$((NCORES-7))"
               E1="taskset -c $((NCORES-6))-$((NCORES-4))"
@@ -85,11 +86,6 @@ jobs:
               E3="taskset -c $((NCORES-12))-$((NCORES-10))"
               E4="taskset -c $((NCORES-15))-$((NCORES-13))"
               E5="taskset -c $((NCORES-18))-$((NCORES-16))"
-              # With fewer than 24 cores these two run unpinned.
-              if [ "$NCORES" -ge 24 ]; then
-                E6="taskset -c $((NCORES-21))-$((NCORES-19))"
-                E7="taskset -c $((NCORES-24))-$((NCORES-22))"
-              fi
             else
               echo "taskset unavailable or too few cores, running unpinned"
             fi
@@ -99,8 +95,6 @@ jobs:
             $E3 emulator -avd citest3 -port 5560 -delay-adb -verbose -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim &
             $E4 emulator -avd citest4 -port 5562 -delay-adb -verbose -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim &
             $E5 emulator -avd citest5 -port 5564 -delay-adb -verbose -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim &
-            $E6 emulator -avd citest6 -port 5566 -delay-adb -verbose -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim &
-            $E7 emulator -avd citest7 -port 5568 -delay-adb -verbose -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim &
             wait
           background: true
 
@@ -178,9 +172,9 @@ jobs:
             ls -la "$HOME"/.kotlin/daemon 2>/dev/null | tail -n 20 || true
 
       - run:
-          name: Wait for all eight emulators to boot
+          name: Wait for the six emulators to boot
           command: |
-            for s in emulator-5554 emulator-5556 emulator-5558 emulator-5560 emulator-5562 emulator-5564 emulator-5566 emulator-5568; do
+            for s in emulator-5554 emulator-5556 emulator-5558 emulator-5560 emulator-5562 emulator-5564; do
               adb -s $s wait-for-device
               until [ "$(adb -s $s shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
               echo "$s booted"
@@ -194,35 +188,10 @@ jobs:
       # &&) keep the trailing exit 0 so set -eo pipefail can't abort early; am instrument is redirected (no
       # | tee, which masked its exit code) with || true so crashes are caught by the grep + size checks.
       - run:
-          name: Install app test APKs on all eight emulators, make the scenario work list
+          name: Install app test APKs on the six emulators, make the scenario work list
           command: |
-            APK=app/build/outputs/apk/full/debug/app-full-debug.apk
-            TST=app/build/outputs/apk/androidTest/full/debug/app-full-debug-androidTest.apk
-            PKG=info.nightscout.androidaps
-            # Two reasons this used to fail silently. `adb install` prints "Failure [...]" and still exits
-            # 0, and in a one-line for loop only the LAST command sets the step status - so a failed
-            # install on 5554 or 5556 was swallowed whole. The symptom appeared 15 minutes later as a
-            # shard reporting "Unable to find instrumentation info", which points nowhere near the cause.
-            # So check the output text, and then assert the postcondition the shards actually depend on.
-            # A booted emulator (sys.boot_completed) can still refuse an install while the box is loaded: build
-            # 42449 failed here in 5 s with no output, as set -e ended the step on adb's exit code before the echo.
-            # So adb's answer is always printed, and an install is tried again once the package manager answers.
-            install_on() {
-              for try in 1 2 3; do
-                out=$(adb -s "$1" install -r -d "$2" 2>&1) || true
-                echo "$1: $out"
-                case "$out" in *Success*) return 0 ;; esac
-                echo "$1: install try $try failed, waiting for its package manager"
-                for i in $(seq 1 30); do adb -s "$1" shell pm path android > /dev/null 2>&1 && break; sleep 2; done
-              done
-              return 1
-            }
-            for s in emulator-5554 emulator-5556 emulator-5558 emulator-5560 emulator-5562 emulator-5564 emulator-5566 emulator-5568; do
-              for a in "$APK" "$TST"; do
-                install_on $s "$a" || { echo "INSTALL FAILED on $s: $a"; exit 1; }
-              done
-              adb -s $s shell pm list instrumentation | grep -q "$PKG.test/app.aaps.runners.AapsTestRunner" \
-                || { echo "INSTRUMENTATION MISSING on $s after a reported-successful install"; exit 1; }
+            for s in emulator-5554 emulator-5556 emulator-5558 emulator-5560 emulator-5562 emulator-5564; do
+              bash .circleci/install-app.sh $s || exit 1
             done
             bash .circleci/scenario-worker.sh --make-list emulator-5560
 
@@ -389,9 +358,10 @@ jobs:
             exit $RC
 
       # The emulator scenarios of the drivers (@ShardD): a work list over the emulators, see .circleci/scenario-worker.sh.
-      # Emulators 5560 to 5568 take items from the start; 5554, 5556 and 5558 join when their own shard is
-      # done. An item is one part of a scenario class, or the two app restart runs of a class (run 2 must be a new
-      # process, as after a kill). A new pump needs no change here. The results are judged in the Collect step.
+      # Emulators 5560, 5562 and 5564 take items from the start; 5566 and 5568 start when shard A is done; 5554, 5556
+      # and 5558 join when their own shard is done. An item is one part of a scenario class, or the two app restart
+      # runs of a class (run 2 must be a new process, as after a kill). A new pump needs no change here. The results
+      # are judged in the Collect step.
       - run:
           name: Scenario worker (emu-5560)
           background: true
@@ -408,14 +378,14 @@ jobs:
           command: bash .circleci/scenario-worker.sh emulator-5564
 
       - run:
-          name: Scenario worker (emu-5566)
+          name: Scenario worker (emu-5566, starts after shard A)
           background: true
-          command: bash .circleci/scenario-worker.sh emulator-5566
+          command: bash .circleci/late-scenario-emulator.sh 6
 
       - run:
-          name: Scenario worker (emu-5568)
+          name: Scenario worker (emu-5568, starts after shard A)
           background: true
-          command: bash .circleci/scenario-worker.sh emulator-5568
+          command: bash .circleci/late-scenario-emulator.sh 7
 
       # workers.max is capped at 8 (below the 15 Gradle cores) on purpose: the unit suite saturating all
       # cores while the three emulators + shards run pushed the box hard enough that a heavy E2E test's app
