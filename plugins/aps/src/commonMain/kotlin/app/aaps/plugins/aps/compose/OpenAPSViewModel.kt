@@ -89,6 +89,44 @@ class OpenAPSViewModel(
         }
 
         val sections = buildList {
+                       // --- Result group ---
+            add(OpenAPSSection(title = CoreUiStrings.result, isGroupHeader = true))
+
+            // Script Debug
+            lastAPSResult.scriptDebug?.let { debug ->
+                if (debug.isNotEmpty()) {
+                    add(
+                        OpenAPSSection(
+                            title = ApsStrings.openapsma_script_debug_data_label,
+                            rows = debug.map { KeyValueRow("", it) },
+                            collapsedByDefault = true
+                        )
+                    )
+                }
+            }
+
+            // Raw Result (RT)
+            val rawData = lastAPSResult.rawData()
+            if (rawData is RT) {
+                add(
+                    OpenAPSSection(
+                        title = CoreUiStrings.result,
+                        rows = rawData.toRows(),
+                        collapsedByDefault = true
+                    )
+                )
+            }
+
+            // Request (algorithm decision)
+            val requestText = lastAPSResult.resultAsString()
+            if (requestText.isNotEmpty()) {
+                add(
+                    OpenAPSSection(
+                        title = ApsStrings.openapsma_request_label,
+                        rows = requestText.lines().filter { it.isNotBlank() }.map { KeyValueRow("", it) }
+                    )
+                )
+            }
             // --- Input parameters group ---
             add(OpenAPSSection(title = ApsStrings.openapsma_input_parameters_label, isGroupHeader = true))
 
@@ -168,44 +206,7 @@ class OpenAPSViewModel(
                 )
             }
 
-            // --- Result group ---
-            add(OpenAPSSection(title = CoreUiStrings.result, isGroupHeader = true))
 
-            // Script Debug
-            lastAPSResult.scriptDebug?.let { debug ->
-                if (debug.isNotEmpty()) {
-                    add(
-                        OpenAPSSection(
-                            title = ApsStrings.openapsma_script_debug_data_label,
-                            rows = debug.map { KeyValueRow("", it) },
-                            collapsedByDefault = true
-                        )
-                    )
-                }
-            }
-
-            // Raw Result (RT)
-            val rawData = lastAPSResult.rawData()
-            if (rawData is RT) {
-                add(
-                    OpenAPSSection(
-                        title = CoreUiStrings.result,
-                        rows = rawData.toRows(),
-                        collapsedByDefault = true
-                    )
-                )
-            }
-
-            // Request (algorithm decision) — last section
-            val requestText = lastAPSResult.resultAsString()
-            if (requestText.isNotEmpty()) {
-                add(
-                    OpenAPSSection(
-                        title = ApsStrings.openapsma_request_label,
-                        rows = requestText.lines().filter { it.isNotBlank() }.map { KeyValueRow("", it) }
-                    )
-                )
-            }
         }
 
         _uiState.value = OpenAPSUiState(
