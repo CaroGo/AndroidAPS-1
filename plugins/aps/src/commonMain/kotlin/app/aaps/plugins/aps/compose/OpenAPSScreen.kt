@@ -109,8 +109,8 @@ fun OpenAPSScreen(
                             .padding(top = 8.dp)
                     )
                 } else {
-                    val isExpanded = expandedState[index] ?: !section.collapsedByDefault
-
+                    val isExpanded = expandedState[index] ?: false
+    
                     CollapsibleSection(
                         title = stringResource(section.title),
                         expanded = isExpanded,
