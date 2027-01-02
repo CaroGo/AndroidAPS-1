@@ -914,6 +914,21 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(lastAction()).isEqualTo(BatchAction.TempBasal(rate = 1.0, isPercent = false, durationMinutes = 30))
     }
 
+    /** STOP is the second word for CANCEL. A test of its own, so that the action cannot come from a CANCEL before it. */
+    @Test fun basalStopCancelsTheTempBasal() = runTest {
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+
+        smsCommunicatorPlugin.messages = ArrayList()
+        smsCommunicatorPlugin.processSms(Sms("1234", "BASAL STOP"))
+        assertThat(smsCommunicatorPlugin.messages[1].text).contains("To stop temp basal reply with code")
+        assertThat(batches).isEmpty()
+
+        val passCode: String = smsCommunicatorPlugin.messageToConfirm?.confirmCode!!
+        smsCommunicatorPlugin.processSms(Sms("1234", passCode))
+        assertThat(smsCommunicatorPlugin.messages[3].text).contains("Temp basal canceled")
+        assertThat(lastAction()).isEqualTo(BatchAction.CancelTempBasal)
+    }
+
     /** The duration step is the one in the description of the pump, not the one of its pump type. */
     @Test fun basalDurationMustBeAMultipleOfTheStepInTheDescription() = runTest {
         whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
@@ -1007,6 +1022,21 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(smsCommunicatorPlugin.messages[2].text).isEqualTo(passCode)
         assertThat(smsCommunicatorPlugin.messages[3].text).isEqualTo("Extended bolus 1.00U for 20 min started successfully\nVirtual Pump")
         assertThat(lastAction()).isEqualTo(BatchAction.ExtendedBolus(insulin = 1.0, durationMinutes = 20))
+    }
+
+    /** STOP is the second word for CANCEL. A test of its own, so that the action cannot come from a CANCEL before it. */
+    @Test fun extendedStopCancelsTheExtendedBolus() = runTest {
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+
+        smsCommunicatorPlugin.messages = ArrayList()
+        smsCommunicatorPlugin.processSms(Sms("1234", "EXTENDED STOP"))
+        assertThat(smsCommunicatorPlugin.messages[1].text).contains("To stop extended bolus reply with code")
+        assertThat(batches).isEmpty()
+
+        val passCode: String = smsCommunicatorPlugin.messageToConfirm?.confirmCode!!
+        smsCommunicatorPlugin.processSms(Sms("1234", passCode))
+        assertThat(smsCommunicatorPlugin.messages[3].text).contains("Extended bolus canceled")
+        assertThat(lastAction()).isEqualTo(BatchAction.CancelExtendedBolus)
     }
 
     @Test fun processBolusTest() = runTest {
